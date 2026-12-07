@@ -2,10 +2,15 @@ import math
 from datetime import datetime
 import gurobipy as gp
 from gurobipy import GRB, nlfunc
-# Tổng số giờ ôn tập x
-# Lượng kiến thức ban đầu a
-# Hệ số hiệu quả học tập k 
-# Bảng quy đổi điểm sang hệ 4 
+
+# i: học phần
+# t: giai đoạn ôn tập
+# j: mức điểm quy đổi.
+# x[i,t] = x_it (giờ)
+# total_x[i] = x_i (giờ).
+# a_i: mức kiến thức ban đầu chuẩn hóa
+# k_i: hệ số hiệu quả học tập.
+# GRADES[j] = (L_j, U_j, g_j): cận dưới, cận trên, điểm hệ 4 của mức j.
 GRADES = {
     "F":  (0.0, 4.0, 0.0),
     "D":  (4.0, 5.0, 1.0),
@@ -18,11 +23,18 @@ GRADES = {
     "A+": (9.0, 10.0, 4.0)
 }
 
-# Công thức dự báo điểm thi dùng chung
+# ========================================================================
+# 1. HÀM DỰ BÁO ĐIỂM VÀ QUY ĐỔI GPA
+# ========================================================================
+
+# Công thức học tập dùng chung
+# F_i(x_i) = 10[1 - (1 - a_i) exp(-k_i x_i)].
+# exp_func cho phép dùng math.exp với số thực hoặc nlfunc.exp với biểu thức Gurobi.
 def learning_formula(x, a, k, exp_func):
     return 10 * (1 - (1 - a) * exp_func(-k * x))
 
-# Dự báo điểm thi cuối kỳ dựa trên số giờ ôn tập
+# Tính điểm cuối kỳ dự báo từ số giờ học cụ thể.
+# Kiểm tra miền xác định: x >= 0, 0 <= a < 1, k > 0.
 def final_function(x, a, k):
 
     if (x < 0):
@@ -36,14 +48,16 @@ def final_function(x, a, k):
     
     return learning_formula(x, a, k, math.exp)
 
-# Công thức tính điểm tổng kết dùng chung
+# Công thức điểm tổng kết hệ 10: S_i = alpha_i*A_i + beta_i*M_i + gamma_i*F_i.
+# a_weight và m_weight là trọng số chuyên cần và giữa kỳ, không phải tham số a_i.
 def score_formula(attendance, middle, final, a_weight, m_weight):
 
     f_weight = 1 - a_weight - m_weight
 
     return a_weight * attendance + m_weight * middle + f_weight * final
 
-# Điểm tổng kết học phần:
+# Tính điểm tổng kết dự báo bằng số thực.
+# Kiểm tra điểm thành phần và trọng số trước khi tính F_i và S_i.
 def course_score(x, a, k, attendance, middle, a_weight, m_weight):
     if not 0 <= attendance <= 10:
         raise ValueError("Invalid attendance score")
@@ -63,7 +77,8 @@ def course_score(x, a, k, attendance, middle, a_weight, m_weight):
         attendance, middle, final, a_weight, m_weight
     )
 
-# Chuyển đổi điểm sang hệ 4
+# Quy đổi một điểm tổng kết hệ 10 sang (điểm chữ, điểm hệ 4).
+# Các khoảng được xét theo [L, U), riêng điểm 10 thuộc A+.
 def convert_to_gpa(score):
     if not 0 <= score <= 10:
         raise ValueError("Invalid score")
@@ -75,7 +90,14 @@ def convert_to_gpa(score):
         if L <= score < U:
             return grade, g
 
-# Tạo học phần:
+# ========================================================================
+# 2. DỮ LIỆU ĐẦU VÀO VÀ PHÂN CHIA THỜI GIAN
+# ========================================================================
+
+# Đóng gói dữ liệu đầu vào của một học phần thành dictionary.
+# code là chỉ số i; credits = c_i; attendance = A_i; middle = M_i.
+# a_weight = alpha_i; m_weight = beta_i; a = a_i; k = k_i.
+# date_exam = d_i; pass_score = P_i (mặc định 4.0, có thể nhập khác).
 def create_course(
         code, name, credits,
         attendance, middle, a_weight, m_weight,
@@ -95,7 +117,9 @@ def create_course(
         "pass_score": pass_score
     }
 
-# Tạo các giai đoạn:
+# Chia thời gian ôn tập thành các giai đoạn liên tiếp tại các mốc thi.
+# Mỗi phần tử của periods chứa thời điểm bắt đầu và kết thúc.
+# Chỉ số t trong Python bắt đầu từ 0, khác cách đánh số 1,...,m trong tài liệu.
 def create_periods(courses, start_date) :
 
     start = datetime.strptime(
@@ -127,7 +151,8 @@ def create_periods(courses, start_date) :
 
     return periods
 
-# Xác định các giai đoạn được phép học từng học phần
+# Xây dựng T_i: tập các giai đoạn được phép ôn học phần i.
+# Chỉ chọn giai đoạn kết thúc không muộn hơn thời điểm thi d_i.
 def get_available_periods(courses, periods):
 
     Ti = {}
@@ -146,7 +171,8 @@ def get_available_periods(courses, periods):
 
     return Ti
 
-# Xác định quỹ thời gian khả dụng trong từng giai đoạn
+# Xây dựng H[t] = H_t: số giờ ôn tập khả dụng của giai đoạn t.
+# Quỹ giờ được cung cấp từ bên ngoài, không tự tính lịch bận tại đây.
 def create_time_budget(periods, available_hours):
 
     if len(periods) != len(available_hours):
@@ -169,14 +195,19 @@ def create_time_budget(periods, available_hours):
 
     return H
 
-# Khởi tạo mô hình tối ưu
+# ========================================================================
+# 3. KHAI BÁO MÔ HÌNH, BIẾN VÀ RÀNG BUỘC LIÊN KẾT
+# ========================================================================
+
+# Khởi tạo mô hình Gurobi rỗng để khai báo biến và ràng buộc.
 def create_model():
 
     model = gp.Model("GPA_Optimization")
 
     return model
 
-# Khai báo biến phân bổ thời gian học
+# Khai báo x[i,t] = x_it: số giờ học môn i trong giai đoạn t.
+# Biến quyết định liên tục, không âm; chưa loại các giai đoạn sau hạn thi tại đây
 def create_study_variables(model, courses, periods):
 
     I = [course["code"] for course in courses] # Xây dựng danh sách học phần
@@ -193,7 +224,8 @@ def create_study_variables(model, courses, periods):
 
     return x
 
-# Khai báo biến tổng thời gian học từng học phần
+# Khai báo total_x[i] = x_i: tổng số giờ ôn học phần i.
+# Cận trên là tổng quỹ giờ của các giai đoạn thuộc T_i.
 def create_total_study_variables(model, courses, Ti, H):
 
     I = [course["code"] for course in courses]
@@ -214,7 +246,8 @@ def create_total_study_variables(model, courses, Ti, H):
 
     return total_x
 
-# Ràng buộc tổng thời gian học
+# Liên kết biến tổng giờ và biến phân bổ: x_i = sum_{t thuộc T_i} x_it.
+# Chỉ cộng số giờ thuộc các giai đoạn trước hạn thi của môn i.
 def add_total_study_constraints(model, courses, x, total_x, Ti):
 
     for course in courses:
@@ -228,7 +261,9 @@ def add_total_study_constraints(model, courses, x, total_x, Ti):
             name=f"total_study_{i}"
         )
 
-# Khai báo biến điểm thi cuối kỳ
+
+# Khai báo final[i]: biến phụ biểu diễn F_i(x_i), điểm cuối kỳ dự báo.
+# Biến liên tục nằm trong [0, 10], sẽ được liên kết với x_i bằng ràng buộc phi tuyến.
 def create_final_score_variables(model, courses):
 
     I = [course["code"] for course in courses]
@@ -243,7 +278,8 @@ def create_final_score_variables(model, courses):
 
     return final
 
-# Ràng buộc điểm thi cuối kỳ
+# Thiết lập final[i] = F_i(x_i) bằng ràng buộc phi tuyến Gurobi.
+# Hàm mũ theo biến thời gian tạo thành phần phi tuyến của mô hình MINLP.
 def add_final_score_constraints(model, courses, total_x, final):
 
     for course in courses:
@@ -264,7 +300,8 @@ def add_final_score_constraints(model, courses, total_x, final):
             name=f"final_score_{i}"
         )
 
-# Khai báo biến điểm tổng kết học phần
+# Khai báo score[i]: biến phụ biểu diễn S_i(x_i), điểm tổng kết hệ 10.
+# Miền giá trị liên tục [0, 10].
 def create_course_score_variables(model, courses):
 
     I = [course["code"] for course in courses]
@@ -279,7 +316,8 @@ def create_course_score_variables(model, courses):
 
     return score
 
-# Ràng buộc điểm tổng kết học phần
+# Liên kết điểm tổng kết với điểm thành phần: S_i = alpha_i*A_i + beta_i*M_i + gamma_i*F_i.
+# Với final[i] đã là biến phụ, ràng buộc liên kết này tuyến tính.
 def add_course_score_constraints(model, courses, final, score):
 
     for course in courses:
@@ -311,7 +349,8 @@ def add_course_score_constraints(model, courses, final, score):
             name=f"course_score_{i}"
         )
 
-# Khai báo biến nhị phân lựa chọn mức điểm
+# Khai báo z[i,j] = z_ij: biến nhị phân lựa chọn mức quy đổi j của học phần i.
+# z_ij = 1 nếu mức j được chọn; bằng 0 nếu không chọn.
 def create_grade_variables(model, courses):
 
     I = [course["code"] for course in courses]
@@ -341,7 +380,9 @@ def add_one_grade_constraints(model, courses, z):
             name=f"one_grade_{i}"
         )
 
-# Ràng buộc liên kết điểm tổng kết với mức điểm chữ
+# Liên kết điểm tổng kết với mức quy đổi bằng kỹ thuật Big-M.
+# Khi z_ij = 1: L_j <= S_i <= U_j; khi z_ij = 0: hai cận được nới lỏng.
+# Lưu ý: hai cận ở đây đều đóng, khác quy tắc [L,U) trong convert_to_gpa.
 def add_grade_linking_constraints(model, courses, score, z):
 
     BIG_M = 10
@@ -362,7 +403,12 @@ def add_grade_linking_constraints(model, courses, score, z):
                 name=f"grade_upper_{i}_{j}"
             )
 
-# Ràng buộc quỹ thời gian học trong từng giai đoạn
+# ========================================================================
+# 4. RÀNG BUỘC NGUỒN LỰC, HẠN THI VÀ QUA MÔN
+# ========================================================================
+
+# Ràng buộc nguồn lực: sum_{i thuộc I} x_it <= H_t với mọi t.
+# Tổng thời gian học trong mỗi giai đoạn không vượt quỹ giờ khả dụng.
 def add_time_budget_constraints(model, courses, periods, x, H):
 
     I = [course["code"] for course in courses]
@@ -376,7 +422,8 @@ def add_time_budget_constraints(model, courses, periods, x, H):
             name=f"time_budget_{t}"
         )
 
-# Ràng buộc không học sau thời điểm thi
+# Ràng buộc hạn thi: x_it = 0 nếu t không thuộc T_i.
+# Kết hợp với ràng buộc quỹ giờ, các môn đã thi không nhận thời gian học thêm.
 def add_exam_deadline_constraints(model, courses, periods, x, Ti):
 
     T = list(range(len(periods)))
@@ -394,7 +441,8 @@ def add_exam_deadline_constraints(model, courses, periods, x, Ti):
                     name=f"exam_deadline_{i}_{t}"
                 )
 
-# Ràng buộc qua môn
+# Ràng buộc đạt yêu cầu: S_i(x_i) >= P_i với mọi học phần i.
+# Ngưỡng P_i được lấy từ pass_score của từng học phần.
 def add_pass_score_constraints(model, courses, score):
 
     for course in courses:
@@ -411,7 +459,12 @@ def add_pass_score_constraints(model, courses, score):
             name=f"pass_score_{i}"
         )
 
-# Xây dựng hàm mục tiêu tối đa hóa GPA
+# ========================================================================
+# 5. HÀM MỤC TIÊU VÀ QUY TRÌNH GIẢI
+# ========================================================================
+
+# Tối đa hóa Z = sum_i c_i * sum_j g_j*z_ij.
+# Vì tổng số tín chỉ cố định, tối đa hóa Z tương đương tối đa hóa GPA.
 def set_objective(model, courses, z):
 
     objective = gp.quicksum(
@@ -426,7 +479,9 @@ def set_objective(model, courses, z):
         GRB.MAXIMIZE
     )
 
-# Giải bài toán tối ưu GPA
+# Lắp ghép và giải mô hình tối ưu phi tuyến nguyên hỗn hợp (MINLP).
+# Đầu vào: danh sách học phần, thời điểm bắt đầu, quỹ giờ theo từng giai đoạn.
+# Trả về mô hình và các biến để trích xuất nghiệm sau khi kiểm tra trạng thái.
 def solve(courses, start_date, available_hours):
 
     # 1. Chuẩn bị dữ liệu
@@ -511,7 +566,12 @@ def solve(courses, start_date, available_hours):
         "z": z
     }
 
-# Kiểm tra trạng thái nghiệm
+# ========================================================================
+# 6. KIỂM TRA VÀ TRÍCH XUẤT NGHIỆM
+# ========================================================================
+
+# Kiểm tra trạng thái bộ giải trước khi đọc giá trị nghiệm.
+# True có nghĩa là có nghiệm để đọc, không nhất thiết đã chứng minh tối ưu.
 def check_solution(model):
 
     if model.Status == GRB.OPTIMAL:
@@ -530,7 +590,9 @@ def check_solution(model):
     return False
 
 
-# Trích xuất kết quả tối ưu
+# Trích xuất giờ học, điểm dự báo, mức quy đổi và GPA từ nghiệm Gurobi.
+# Chỉ đọc thuộc tính .X và ObjVal sau khi xác nhận có nghiệm.
+# Điểm cuối kỳ và tổng kết là dự báo theo mô hình, không phải điểm thi thực tế.
 def extract_results(courses, result):
 
     model = result["model"]
