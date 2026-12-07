@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+.env.*
+.streamlit/secrets.toml
+.gpa_private/
+private_*.json
+saved_inputs.json
+saved_plan.json
+*.lic
+*.log
+*.lp
+*.mps
+*.sol
+.DS_Store
+# This project's existing test contains personal grades/exam dates.
+/test_optimizer.py
+/data/saved_inputs.json

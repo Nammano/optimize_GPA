@@ -1,0 +1,6 @@
+# Keep the installed Gurobi version/license that already works on your machine.
+gurobipy>=12.0,<15
+streamlit>=1.40,<2
+streamlit-calendar>=1.2,<2
+pandas>=2.0,<4
+plotly>=5.20,<7
